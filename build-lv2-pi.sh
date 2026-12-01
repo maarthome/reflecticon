@@ -2,8 +2,14 @@
 # Update the local checkout and build the Reflecticon reverbs as LV2 plugins on a
 # Raspberry Pi 5 (aarch64, Debian trixie). Branch My_Adaptions of maarthome/reflecticon.
 #
+# By default only the 224 is built: its X11 GUI opens on a hardware-style front panel (SETUP shows
+# the full editor), and the factory programs of your firmware set are its LV2 presets, which the
+# Zynthian lists in its preset menu. The presets are read from the ROMs found at build time (the
+# drop folder ~/.config/Reflexion224/roms; --roms copies them there first): rebuild after you
+# change ROMs. Without ROMs on this Pi, --presets HASH picks the firmware set (see MY_ADAPTIONS.md).
+#
 # Usage (run from anywhere):
-#   ./build-lv2-pi.sh              update, build all machines, install to ~/.lv2
+#   ./build-lv2-pi.sh              update, build the 224, install to ~/.lv2
 #   ./build-lv2-pi.sh --no-update  skip git pull
 #   ./build-lv2-pi.sh --clean      remove the build folders first
 #   ./build-lv2-pi.sh --deps       apt-install the build dependencies (done automatically when missing)
@@ -11,12 +17,14 @@
 #   ./build-lv2-pi.sh --deploy     also copy the plugins to the pi-Stomp (and restart mod-host/mod-ui)
 #   ./build-lv2-pi.sh --zynthian   also copy the plugins to the Zynthian
 #   ./build-lv2-pi.sh --deploy-only / --zynthian-only   only copy the last build (no update/build)
-#   --machines "qrs sp2016 224"    build only these (default: all; also settable as MACHINES="...")
+#   --machines "qrs sp2016 224"    build these (default: 224; "all" = every machine; MACHINES="...")
 #                                  names: 224 dn780 rmx16 dmx1580 sg323 qrs sst282 sp2016
 #   --roms DIR                     install your ROMs: DIR holds one subfolder per machine, named as
 #                                  above (DIR/qrs/, DIR/224/, ...). They are copied to each plugin's
 #                                  drop folder ~/.config/<plugin>/roms here, and on the pi-Stomp /
 #                                  Zynthian with --deploy / --zynthian. (also settable as ROMS=DIR)
+#   --presets HASH                 the 224's preset list from this firmware set's catalog when no ROMs
+#                                  are found here (REFLECTICON224_PRESETS=HASH)
 #   --lv2-dir DIR                  where the .lv2 folders go here (default ~/.lv2; LV2_DIR=DIR)
 #   --no-progress                  show the raw compiler output instead of the progress bar
 #   PISTOMP=pistomp@pistomp.local  pi-Stomp ssh target (this is the default)
@@ -48,7 +56,8 @@ ZYNTHIAN="${ZYNTHIAN:-root@zynthian.local}"
 ZYNTHIAN_LV2="/usr/local/lib/lv2"
 ROMS="${ROMS:-}"
 ALL_MACHINES="224 dn780 rmx16 dmx1580 sg323 qrs sst282 sp2016"
-MACHINES="${MACHINES:-$ALL_MACHINES}"
+MACHINES="${MACHINES:-224}"
+PRESETS="${REFLECTICON224_PRESETS:-}"
 
 DO_UPDATE=1
 DO_CLEAN=0
@@ -74,6 +83,8 @@ while [[ $# -gt 0 ]]; do
     --machines=*)    MACHINES="${arg#--machines=}" ;;
     --roms)          [[ $# -gt 0 ]] || { echo "--roms needs a folder"; exit 1; }; ROMS="$1"; shift ;;
     --roms=*)        ROMS="${arg#--roms=}" ;;
+    --presets)       [[ $# -gt 0 ]] || { echo "--presets needs a catalog hash"; exit 1; }; PRESETS="$1"; shift ;;
+    --presets=*)     PRESETS="${arg#--presets=}" ;;
     --lv2-dir)       [[ $# -gt 0 ]] || { echo "--lv2-dir needs a folder"; exit 1; }; LV2_DIR="$1"; shift ;;
     --lv2-dir=*)     LV2_DIR="${arg#--lv2-dir=}" ;;
     -h|--help)       sed -n '2,/^$/p' "$0"; exit 0 ;;
@@ -92,6 +103,7 @@ romdir_of()   { case "$1" in 224) echo Reflexion224 ;; *) product_of "$1" ;; esa
 bundle_path() { case "$1" in 224) echo "$BUILD_DIR_224/Reflecticon224_artefacts/Release/LV2/Reflecticon224.lv2" ;;
                   *) echo "$BUILD_DIR/$1/${1}_artefacts/Release/LV2/$(product_of "$1").lv2" ;; esac; }
 
+[[ "$MACHINES" == "all" ]] && MACHINES="$ALL_MACHINES"
 KIT_TARGETS=()
 WANT_224=0
 for m in $MACHINES; do
@@ -257,6 +269,9 @@ if [[ $DO_BUILD -eq 1 ]]; then
     free -h
   fi
 
+  # The ROMs first: the 224's preset list is read from them when its bundle is made.
+  install_roms ""
+
   if [[ ! -d "$JUCE_DIR/modules" ]]; then
     echo "==> Fetching JUCE $JUCE_TAG"
     mkdir -p "$BUILD_DIR"
@@ -282,6 +297,16 @@ if [[ $DO_BUILD -eq 1 ]]; then
       -DLEXPLUG_FORMATS=LV2
     echo "==> Building Reflecticon224_LV2 with $JOBS jobs"
     build_with_progress "$BUILD_DIR_224" Reflecticon224_LV2
+    # The presets: manifest.ttl again, now (the build only writes it when the plugin is relinked).
+    B224="$(bundle_path 224)"
+    [[ -n "$PRESETS" ]] && export REFLECTICON224_PRESETS="$PRESETS"
+    "$BUILD_DIR_224/juce_lv2_helper" "$B224/libReflecticon224.so" >/dev/null
+    n=$(grep -c "a pset:Preset" "$B224/manifest.ttl" || true)
+    if grep -q '"NO ROMS FOUND"' "$B224/manifest.ttl"; then
+      echo "    WARNING: no 224 ROMs found, so no factory presets. Use --roms DIR (or --presets HASH) and build again."
+    else
+      echo "    $n presets: $(grep -m3 -o 'rdfs:label "[^"]*"' "$B224/manifest.ttl" | sed 's/rdfs:label //' | tr '\n' ' ')..."
+    fi
   fi
 
   echo "==> Installing LV2 bundles to $LV2_DIR"
@@ -299,7 +324,6 @@ if [[ $DO_BUILD -eq 1 ]]; then
       echo "    WARNING: $b not found"
     fi
   done
-  install_roms ""
 fi
 
 if [[ $DO_DEPLOY -eq 1 ]]; then
@@ -314,7 +338,8 @@ if [[ $DO_ZYNTHIAN -eq 1 ]]; then
   echo "==> Deploying to Zynthian ($ZYNTHIAN), $ZYNTHIAN_LV2"
   copy_bundles "$ZYNTHIAN" "$ZYNTHIAN_LV2"
   install_roms "$ZYNTHIAN"
-  echo "    Enable the new plugins in the Zynthian web config (Software > LV2 Plugins) and restart the UI."
+  echo "    Enable Reflecticon224 in the Zynthian web config (LV2 plugins), then restart the UI."
+  echo "    The presets show in the Zynthian's preset list; the panel opens with the native GUI (VNC)."
 fi
 
 echo "==> Done. Commit: $(git -C "$REPO_DIR" rev-parse --short HEAD)"

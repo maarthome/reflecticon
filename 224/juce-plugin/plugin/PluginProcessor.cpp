@@ -800,6 +800,7 @@ const lexcat::Catalog *PluginProcessor::live_catalog() const {
 
 void PluginProcessor::service_message_thread() {
     collect_retired();
+    apply_pending_preset();
     write_back_.poll(scheduler_.channel(), *host_params_);
     queue_.flush();
 
@@ -966,18 +967,128 @@ double PluginProcessor::getTailLengthSeconds() const {
     return 30.0;
 }
 
+// My_Adaptions: the factory programs (and their variations) of the firmware set
+// the plugin finds at start (env var, remembered folder, drop folder
+// ~/.config/Reflexion224/roms) are the plugin's programs, so hosts list them as
+// presets: JUCE writes them into the LV2 bundle's manifest.ttl when the bundle
+// is built (Zynthian, MOD and jalv read them from there), and VST3 hosts get a
+// program list. A program is stored by its catalog key ("B.P" or the panel
+// buttons), so it is found again in the live machine's catalog. Loading one
+// sets the program parameter, then (once the load is done) the variation:
+// the scheduler drops a variation change that waits behind a program change.
+void PluginProcessor::ensure_presets() {
+    std::call_once(presets_once_, [this] {
+        namespace roms = lexplug::roms;
+        roms::RomLibrary::ScanResult result = roms::RomLibrary::scan();
+        if (const roms::RomSet *set = roms::first_supported(result.sets)) {
+            preset_catalog_ = lexplug::embeddedCatalogs().find(set->catalog_hash);
+        }
+        if (preset_catalog_ == nullptr) {
+            // No ROMs here (e.g. they are only on the Zynthian): the catalog named by
+            // REFLECTICON224_PRESETS (its hash, see MY_ADAPTIONS.md) gives the list.
+            if (const char *hash = std::getenv("REFLECTICON224_PRESETS"); hash != nullptr && *hash != 0) {
+                preset_catalog_ = lexplug::embeddedCatalogs().find(hash);
+            }
+        }
+        if (preset_catalog_ != nullptr) {
+            for (const lexcat::Program &p : preset_catalog_->programs) {
+                for (int v : p.variations) {
+                    juce::String name = juce::String(p.where).trim() + " " + juce::String(p.name).trim();
+                    if (p.variations.size() > 1) {
+                        name << " V" << v;
+                    }
+                    name = name.replaceCharacters("\"\\", "  ");
+                    presets_.push_back({p.key, v, name});
+                }
+            }
+        }
+        if (presets_.empty()) {
+            presets_.push_back({std::string(), 1, juce::String("NO ROMS FOUND")});
+        }
+    });
+}
+
 int PluginProcessor::getNumPrograms() {
-    return 1;
+    ensure_presets();
+    return int(presets_.size());
 }
 
 int PluginProcessor::getCurrentProgram() {
-    return 0;
+    ensure_presets();
+    const lexcat::Catalog *catalog = live_catalog();
+    lexparams::Published pub = scheduler_.channel().read();
+    if (catalog == nullptr || pub.machine.program < 0 || size_t(pub.machine.program) >= catalog->programs.size()) {
+        return std::max(0, current_preset_.load());
+    }
+    const std::string &key = catalog->programs[size_t(pub.machine.program)].key;
+    int variation = std::max(1, int(pub.machine.variation));
+    for (size_t i = 0; i < presets_.size(); i++) {
+        if (presets_[i].key == key && presets_[i].variation == variation) {
+            return int(i);
+        }
+    }
+    return std::max(0, current_preset_.load());
 }
 
-void PluginProcessor::setCurrentProgram(int) {}
+void PluginProcessor::setCurrentProgram(int index) {
+    ensure_presets();
+    if (index < 0 || size_t(index) >= presets_.size() || presets_[size_t(index)].key.empty()) {
+        return;
+    }
+    const Preset &preset = presets_[size_t(index)];
+    const lexcat::Catalog *catalog = live_catalog();
+    if (catalog == nullptr) {
+        catalog = preset_catalog_;
+    }
+    int program = catalog != nullptr ? catalog->indexOf(preset.key) : -1;
+    if (program < 0) {
+        return;
+    }
+    current_preset_.store(index);
+    preset_program_.store(program);
+    preset_since_.store(juce::Time::getMillisecondCounter());
+    preset_variation_.store(preset.variation);
+    set_param(lexparams::kProgram, lexparams::fromInt(lexparams::kProgram, program, lexparams::SliderRange{}));
+}
 
-const juce::String PluginProcessor::getProgramName(int) {
-    return {};
+const juce::String PluginProcessor::getProgramName(int index) {
+    ensure_presets();
+    if (index < 0 || size_t(index) >= presets_.size()) {
+        return {};
+    }
+    return presets_[size_t(index)].name;
+}
+
+// The second half of a preset load (message thread): its variation, once the
+// program is loaded.
+void PluginProcessor::apply_pending_preset() {
+    int want = preset_variation_.load();
+    if (want <= 0) {
+        return;
+    }
+    if (juce::Time::getMillisecondCounter() - preset_since_.load() > 30000) {
+        preset_variation_.store(0);   // the machine never got there (no ROMs, stopped)
+        return;
+    }
+    lexparams::Published pub = scheduler_.channel().read();
+    constexpr uint64_t loads = (uint64_t(1) << lexparams::kProgram) | (uint64_t(1) << lexparams::kVariation);
+    if (pub.ready == 0 || pub.busyParam == lexparams::kProgram || pub.busyParam == lexparams::kVariation ||
+        (pub.pendingMask & loads) != 0 || pub.machine.program != preset_program_.load()) {
+        return;
+    }
+    if (pub.machine.variation == want) {
+        preset_variation_.store(0);
+        return;
+    }
+    lexparams::SliderRange range;
+    int host = lexparams::toInt(lexparams::kVariation, params_[lexparams::kVariation]->getValue(), range);
+    if (host != want) {
+        set_param(lexparams::kVariation, lexparams::fromInt(lexparams::kVariation, want, range));
+    } else {
+        // The host value already says `want` (the scheduler only sees changes):
+        // step it to the machine's, the next call sets it again.
+        set_param(lexparams::kVariation, lexparams::fromInt(lexparams::kVariation, std::max(1, int(pub.machine.variation)), range));
+    }
 }
 
 void PluginProcessor::changeProgramName(int, const juce::String &) {}

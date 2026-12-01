@@ -167,6 +167,8 @@ private:
     void set_status_text(const std::string &text);
     void set_param(int index, float value);
     const lexcat::Catalog *live_catalog() const;
+    void ensure_presets();          // My_Adaptions: the programs as presets
+    void apply_pending_preset();
 
     juce::AudioProcessorValueTreeState apvts_;
     juce::RangedAudioParameter *params_[lexparams::kParamCount] = {};
@@ -219,6 +221,20 @@ private:
     std::unique_ptr<Commands> commands_;
     lexparams::Seqlock<lexui::UiSnapshot> ui_;
     uint32_t ui_serial_ = 0;
+
+    // My_Adaptions: presets (see getNumPrograms).
+    struct Preset {
+        std::string key;            // lexcat::Program::key
+        int variation = 1;
+        juce::String name;
+    };
+    std::once_flag presets_once_;
+    std::vector<Preset> presets_;
+    const lexcat::Catalog *preset_catalog_ = nullptr;
+    std::atomic<int> current_preset_{0};
+    std::atomic<int> preset_program_{-1};
+    std::atomic<int> preset_variation_{0};      // > 0: still to set after the program load
+    std::atomic<uint32_t> preset_since_{0};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginProcessor)
 };
