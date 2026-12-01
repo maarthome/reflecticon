@@ -124,6 +124,16 @@ elseif(LEXPLUG_PGO_PROFILE OR LEXPLUG_PGO_GENERATE)
     message(WARNING "PGO options are clang-only and ignored with ${CMAKE_CXX_COMPILER_ID} (MSVC: /GL /LTCG:PGI then /LTCG:PGO by hand)")
 endif()
 
+# My_Adaptions: LV2 on Linux (Raspberry Pi); -DLEXPLUG_FORMATS="LV2" builds only that.
+set(LEXPLUG_FORMATS "" CACHE STRING "Plugin formats to build (empty = the platform's default list)")
+if(NOT LEXPLUG_FORMATS)
+    if(UNIX AND NOT APPLE)
+        set(LEXPLUG_FORMATS VST3 Standalone LV2)
+    else()
+        set(LEXPLUG_FORMATS AU VST3 Standalone)
+    endif()
+endif()
+
 juce_add_plugin(${PLUGIN_TARGET}
     PRODUCT_NAME "${PLUGIN_PRODUCT_NAME}"
     PLUGIN_NAME "${PLUGIN_NAME}"
@@ -131,7 +141,9 @@ juce_add_plugin(${PLUGIN_TARGET}
     BUNDLE_ID "${PLUGIN_BUNDLE_ID}"
     PLUGIN_MANUFACTURER_CODE ${PLUGIN_MANUFACTURER_CODE}
     PLUGIN_CODE ${PLUGIN_CODE}
-    FORMATS AU VST3 Standalone
+    FORMATS ${LEXPLUG_FORMATS}
+    LV2URI "https://github.com/maarthome/reflecticon/${PLUGIN_PRODUCT_NAME}"
+    LV2_SHARED_LIBRARY_NAME "${PLUGIN_PRODUCT_NAME}"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE

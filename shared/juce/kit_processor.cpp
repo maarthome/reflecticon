@@ -82,6 +82,14 @@ juce::PropertiesFile& Processor::settings() {
     return *settings_;
 }
 
+juce::File Processor::romDropFolder() const {
+    juce::File dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
+#if JUCE_MAC
+    dir = dir.getChildFile("Application Support");
+#endif
+    return dir.getChildFile(juce::String(type_.info.settings_name)).getChildFile("roms");
+}
+
 void Processor::findRomsAtStart() {
     juce::StringArray tries;
     if (const char* env = std::getenv(type_.info.rom_env.c_str()); env && *env) tries.add(env);
@@ -95,8 +103,14 @@ void Processor::findRomsAtStart() {
     } else if (!remembered.isEmpty() && readRoms(remembered, set) && set.complete()) {
         roms_ = set;
         romPaths_ = remembered;
+    } else if (auto drop = romDropFolder(); drop.isDirectory() && readRoms({drop.getFullPathName()}, set) && set.complete()) {
+        // My_Adaptions: hosts without a file chooser (MOD-UI on the pi-Stomp, Zynthian) find the
+        // ROMs in the drop folder, ~/.config/<settings name>/roms on Linux.
+        roms_ = set;
+        romPaths_ = juce::StringArray(drop.getFullPathName());
     } else {
-        status_ = juce::String("no ROMs: choose or drop the files (or set ") + type_.info.rom_env + ")";
+        status_ = juce::String("no ROMs: choose or drop the files (or set ") + type_.info.rom_env +
+                  ", or put them in " + romDropFolder().getFullPathName() + ")";
         statusOk_ = false;
         return;
     }

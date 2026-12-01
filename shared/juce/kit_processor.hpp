@@ -75,6 +75,7 @@ private:
     void timerCallback() override;
     bool readRoms(const juce::StringArray& paths, RomSet& out);
     void findRomsAtStart();
+    juce::File romDropFolder() const;   // My_Adaptions: <app data>/<settings name>/roms
     void boot(const std::string& state);
     juce::PropertiesFile& settings();
 

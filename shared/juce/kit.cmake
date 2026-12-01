@@ -9,11 +9,19 @@
 #       SOURCES machine.cpp ...                           # must include KIT_DEFINE_PLUGIN(...)
 #       [INCLUDE_DIRS ...]  [LINK ...])
 #
-# Gives the plugin (AU, VST3, Standalone on macOS; VST3, Standalone elsewhere), ad-hoc signed on
-# macOS, and <target>_editor_shot (not shipped): the editor offscreen plus a state round trip.
+# Gives the plugin (AU, VST3, Standalone on macOS; VST3, Standalone and LV2 on Linux; VST3,
+# Standalone on Windows), ad-hoc signed on macOS, and <target>_editor_shot (not shipped): the editor
+# offscreen plus a state round trip.
+#
+# My_Adaptions (Linux / Raspberry Pi):
+#   -DKIT_FORMATS="LV2"          only these formats (default: the list above)
+#   -DKIT_EDITOR_SHOTS=OFF       skip the <target>_editor_shot tools (saves build time on a Pi)
+# The LV2 URI is https://github.com/maarthome/reflecticon/<PRODUCT_NAME>.
 # The including project sets C++20, the architectures and fetches JUCE (top-level CMakeLists.txt).
 
 include(${CMAKE_CURRENT_LIST_DIR}/sign_bundle.cmake)
+set(KIT_FORMATS "" CACHE STRING "Plugin formats to build (empty = the platform's default list)")
+option(KIT_EDITOR_SHOTS "Build the <target>_editor_shot tools" ON)
 set(KIT_JUCE_DIR ${CMAKE_CURRENT_LIST_DIR})
 
 function(add_machine_plugin target)
@@ -22,8 +30,12 @@ function(add_machine_plugin target)
     if(NOT A_PLUGIN_NAME)
         set(A_PLUGIN_NAME "${A_PRODUCT_NAME}")
     endif()
-    if(APPLE)
+    if(KIT_FORMATS)
+        set(formats ${KIT_FORMATS})
+    elseif(APPLE)
         set(formats AU VST3 Standalone)
+    elseif(UNIX)
+        set(formats VST3 Standalone LV2)
     else()
         set(formats VST3 Standalone)
     endif()
@@ -35,6 +47,8 @@ function(add_machine_plugin target)
         PLUGIN_MANUFACTURER_CODE ${A_MANUFACTURER_CODE}
         PLUGIN_CODE ${A_PLUGIN_CODE}
         FORMATS ${formats}
+        LV2URI "https://github.com/maarthome/reflecticon/${A_PRODUCT_NAME}"
+        LV2_SHARED_LIBRARY_NAME "${A_PRODUCT_NAME}"
         IS_SYNTH FALSE
         NEEDS_MIDI_INPUT FALSE
         NEEDS_MIDI_OUTPUT FALSE
@@ -62,6 +76,9 @@ function(add_machine_plugin target)
         PRIVATE juce::juce_audio_utils ${A_LINK}
         PUBLIC juce::juce_recommended_config_flags)
 
+    if(NOT KIT_EDITOR_SHOTS)
+        return()
+    endif()
     juce_add_console_app(${target}_editor_shot PRODUCT_NAME "${target}_editor_shot")
     target_sources(${target}_editor_shot PRIVATE ${KIT_JUCE_DIR}/kit_editor_shot.cpp)
     target_link_libraries(${target}_editor_shot PRIVATE ${target} juce::juce_audio_utils)
